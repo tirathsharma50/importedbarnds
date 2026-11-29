@@ -5,20 +5,20 @@ from app.models.user import RoleEnum
 
 class UserBase(BaseModel):
     username: str
-    email: EmailStr
+    email: str
     full_name: Optional[str] = None
     role: RoleEnum = RoleEnum.SUPER_ADMIN
     is_active: bool = True
 
 class UserCreate(BaseModel):
     username: str
-    email: EmailStr
+    email: str
     password: str
     full_name: Optional[str] = None
     role: RoleEnum = RoleEnum.SUPER_ADMIN
 
 class UserUpdate(BaseModel):
-    email: Optional[EmailStr] = None
+    email: Optional[str] = None
     full_name: Optional[str] = None
     role: Optional[RoleEnum] = None
     is_active: Optional[bool] = None

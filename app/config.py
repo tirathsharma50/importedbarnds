@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     
     # Default Super Admin Seed
     SUPER_ADMIN_USERNAME: str = "superadmin"
-    SUPER_ADMIN_EMAIL: str = "superadmin@importedbrands.local"
+    SUPER_ADMIN_EMAIL: str = "superadmin@importedbrands.com"
     SUPER_ADMIN_PASSWORD: str = "SuperAdmin@2026"
     SUPER_ADMIN_FULL_NAME: str = "Master Super Admin"
     

@@ -1,10 +1,11 @@
+import base64
 from typing import Optional
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer, HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.user import User, RoleEnum
-from app.security import decode_access_token
+from app.security import decode_access_token, verify_password
 
 # OAuth2 scheme for Swagger UI "Authorize" dialog
 oauth2_scheme = OAuth2PasswordBearer(
@@ -12,7 +13,7 @@ oauth2_scheme = OAuth2PasswordBearer(
     auto_error=False
 )
 
-# HTTPBearer scheme so Swagger UI also allows directly pasting a Bearer token
+# HTTPBearer scheme so Swagger UI and clients can paste a Bearer token
 http_bearer_scheme = HTTPBearer(auto_error=False)
 
 def get_current_user(
@@ -22,13 +23,53 @@ def get_current_user(
     db: Session = Depends(get_db)
 ) -> User:
     """
-    Extracts and validates token from multiple sources:
-    1. Swagger UI OAuth2 Password Bearer
-    2. Swagger UI HTTPBearer header
-    3. Raw Authorization header
-    4. X-Token header or ?token= query parameter
-    Raises a clear, helpful 401 message with exact credentials if not authenticated.
+    Extracts and validates user from multiple authentication methods:
+    1. Bearer Token via Header (Authorization: Bearer <token>)
+    2. Postman / HTTP Basic Auth (Authorization: Basic ...)
+    3. Query parameter ?token=<jwt>
+    4. Direct Query params ?username=...&password=... (case-insensitive, strips quotes)
+    5. X-Token header
     """
+    # --- Check Method 1: Direct Query Parameters (?username=...&password=...) ---
+    qp = {k.lower(): v for k, v in request.query_params.items()}
+    if ("username" in qp or "user" in qp) and ("password" in qp or "pass" in qp):
+        raw_u = (qp.get("username") or qp.get("user") or "").strip().strip("'\"")
+        raw_p = (qp.get("password") or qp.get("pass") or "").strip().strip("'\"")
+        if raw_u and raw_p:
+            user_obj = db.query(User).filter(
+                (User.username == raw_u) | (User.email == raw_u)
+            ).first()
+            if user_obj and verify_password(raw_p, user_obj.hashed_password):
+                if not user_obj.is_active:
+                    raise HTTPException(status_code=400, detail="Account is deactivated")
+                return user_obj
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid username or password in query parameters",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+
+    # --- Check Method 2: HTTP Basic Auth (Postman Basic Auth tab) ---
+    if "authorization" in request.headers:
+        auth_header = request.headers.get("authorization", "").strip()
+        if auth_header.lower().startswith("basic "):
+            try:
+                encoded = auth_header[6:].strip()
+                decoded = base64.b64decode(encoded).decode("utf-8")
+                if ":" in decoded:
+                    b_user, b_pass = decoded.split(":", 1)
+                    user_obj = db.query(User).filter(
+                        (User.username == b_user) | (User.email == b_user)
+                    ).first()
+                    if user_obj and verify_password(b_pass, user_obj.hashed_password):
+                        if not user_obj.is_active:
+                            raise HTTPException(status_code=400, detail="Account is deactivated")
+                        return user_obj
+            except Exception:
+                pass
+
+    # --- Check Method 3: Bearer Tokens ---
     token = None
     if bearer_creds and bearer_creds.credentials:
         token = bearer_creds.credentials.strip()
@@ -43,15 +84,17 @@ def get_current_user(
     elif "x-token" in request.headers:
         token = request.headers.get("x-token", "").strip()
     elif "token" in request.query_params:
-        token = request.query_params.get("token", "").strip()
+        token = request.query_params.get("token", "").strip().strip("'\"")
 
     if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=(
-                "Authentication required: No token provided. "
-                "In Swagger UI (/docs), click the green 'Authorize 🔓' button at the top-right, "
-                "enter Username: 'superadmin' and Password: 'SuperAdmin@2026', then click 'Authorize'."
+                "Authentication required: No token or credentials provided. "
+                "In Postman, either: "
+                "1. Login via POST /api/v1/auth/login to get a token, then add it to Authorization -> Bearer Token; OR "
+                "2. In Authorization tab, select 'Basic Auth' and enter username 'superadmin' and password 'SuperAdmin@2026'; OR "
+                "3. Append ?username=superadmin&password=SuperAdmin@2026 to the URL."
             ),
             headers={"WWW-Authenticate": "Bearer"},
         )
@@ -62,7 +105,7 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=(
                 "Token expired or invalid. "
-                "Please re-authorize in Swagger UI (/docs) using username: 'superadmin' and password: 'SuperAdmin@2026'."
+                "Please login again via POST /api/v1/auth/login to get a fresh token."
             ),
             headers={"WWW-Authenticate": "Bearer"},
         )
